@@ -17,6 +17,7 @@ class UserRecord:
     chat_id: int
     is_active: bool
     days_mask: int
+    notify_dates: list[str]
     created_at: str
     updated_at: str
     last_notified_at: str | None
@@ -41,6 +42,7 @@ class Storage:
                 chat_id INTEGER NOT NULL,
                 is_active INTEGER NOT NULL DEFAULT 1,
                 days_mask INTEGER NOT NULL DEFAULT 127,
+                notify_dates_json TEXT,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 last_notified_at TEXT
@@ -53,6 +55,7 @@ class Storage:
             );
             """
         )
+        await self._ensure_users_column("notify_dates_json", "TEXT")
         await self._conn.commit()
 
     async def close(self) -> None:
@@ -103,6 +106,20 @@ class Storage:
             )
             await conn.commit()
 
+    async def set_notify_dates(self, user_id: int, dates: list[str] | None) -> None:
+        conn = self._require_conn()
+        payload = json.dumps(sorted(set(dates)), ensure_ascii=False) if dates else None
+        async with self._lock:
+            await conn.execute(
+                """
+                UPDATE users
+                SET notify_dates_json = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE user_id = ?
+                """,
+                (payload, user_id),
+            )
+            await conn.commit()
+
     async def set_last_notified_at(self, user_id: int) -> None:
         conn = self._require_conn()
         async with self._lock:
@@ -121,7 +138,7 @@ class Storage:
         async with self._lock:
             cursor = await conn.execute(
                 """
-                SELECT user_id, chat_id, is_active, days_mask, created_at, updated_at, last_notified_at
+                SELECT user_id, chat_id, is_active, days_mask, notify_dates_json, created_at, updated_at, last_notified_at
                 FROM users
                 WHERE user_id = ?
                 """,
@@ -136,6 +153,7 @@ class Storage:
             chat_id=row["chat_id"],
             is_active=bool(row["is_active"]),
             days_mask=row["days_mask"],
+            notify_dates=self._decode_notify_dates(row["notify_dates_json"]),
             created_at=row["created_at"],
             updated_at=row["updated_at"],
             last_notified_at=row["last_notified_at"],
@@ -146,7 +164,7 @@ class Storage:
         async with self._lock:
             cursor = await conn.execute(
                 """
-                SELECT user_id, chat_id, is_active, days_mask, created_at, updated_at, last_notified_at
+                SELECT user_id, chat_id, is_active, days_mask, notify_dates_json, created_at, updated_at, last_notified_at
                 FROM users
                 WHERE is_active = 1
                 """
@@ -159,6 +177,7 @@ class Storage:
                 chat_id=row["chat_id"],
                 is_active=bool(row["is_active"]),
                 days_mask=row["days_mask"],
+                notify_dates=self._decode_notify_dates(row["notify_dates_json"]),
                 created_at=row["created_at"],
                 updated_at=row["updated_at"],
                 last_notified_at=row["last_notified_at"],
@@ -219,3 +238,23 @@ class Storage:
         if self._conn is None:
             raise RuntimeError("Storage is not initialized")
         return self._conn
+
+    async def _ensure_users_column(self, column: str, ddl: str) -> None:
+        conn = self._require_conn()
+        cursor = await conn.execute("PRAGMA table_info(users)")
+        rows = await cursor.fetchall()
+        existing = {row["name"] for row in rows}
+        if column not in existing:
+            await conn.execute(f"ALTER TABLE users ADD COLUMN {column} {ddl}")
+
+    @staticmethod
+    def _decode_notify_dates(raw: str | None) -> list[str]:
+        if not raw:
+            return []
+        try:
+            decoded = json.loads(raw)
+        except json.JSONDecodeError:
+            return []
+        if not isinstance(decoded, list):
+            return []
+        return [str(item) for item in decoded if isinstance(item, str)]

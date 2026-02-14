@@ -33,6 +33,7 @@ class ApiSlotProvider(SlotProvider):
         service_id: str = SERVICE_ID,
         room_id_to_court: dict[str, int] | None = None,
         default_endpoint: str = DEFAULT_API_ENDPOINT,
+        lookahead_weeks: int = 1,
     ) -> None:
         self._session = session
         self._target_url = target_url
@@ -40,6 +41,7 @@ class ApiSlotProvider(SlotProvider):
         self._service_id = service_id
         self._room_id_to_court = room_id_to_court or ROOM_ID_TO_COURT
         self._default_endpoint = default_endpoint
+        self._lookahead_weeks = max(1, lookahead_weeks)
         self._logger = logger
         self._endpoint: str | None = None
         self._api_key: str | None = None
@@ -50,32 +52,33 @@ class ApiSlotProvider(SlotProvider):
             raise SlotProviderError("API endpoint or api_key is not available")
 
         snapshots: list[Snapshot] = []
-        for room_id in self._room_id_to_court:
-            payload = self._build_payload(room_id=room_id)
-            async with self._session.post(self._endpoint, json=payload) as response:
-                response.raise_for_status()
-                body = await response.json(content_type=None)
+        for week_current in range(self._lookahead_weeks):
+            for room_id in self._room_id_to_court:
+                payload = self._build_payload(room_id=room_id, week_current=week_current)
+                async with self._session.post(self._endpoint, json=payload) as response:
+                    response.raise_for_status()
+                    body = await response.json(content_type=None)
 
-            if body.get("isError"):
-                message = str(body.get("Message") or "Unknown getFitCalendar error")
-                raise SlotProviderError(message)
+                if body.get("isError"):
+                    message = str(body.get("Message") or "Unknown getFitCalendar error")
+                    raise SlotProviderError(message)
 
-            slider = body.get("SLIDER", {})
-            list_markup = slider.get("LIST", "") if isinstance(slider, dict) else ""
-            if not isinstance(list_markup, str):
-                continue
+                slider = body.get("SLIDER", {})
+                list_markup = slider.get("LIST", "") if isinstance(slider, dict) else ""
+                if not isinstance(list_markup, str):
+                    continue
 
-            room_snapshot = extract_snapshot_from_markup(
-                markup=list_markup,
-                room_id_to_court=self._room_id_to_court,
-                service_id=self._service_id,
-                block_id=None,
-            )
-            snapshots.append(room_snapshot)
+                room_snapshot = extract_snapshot_from_markup(
+                    markup=list_markup,
+                    room_id_to_court=self._room_id_to_court,
+                    service_id=self._service_id,
+                    block_id=None,
+                )
+                snapshots.append(room_snapshot)
 
         return merge_snapshots(*snapshots)
 
-    def _build_payload(self, room_id: str) -> dict[str, Any]:
+    def _build_payload(self, room_id: str, week_current: int) -> dict[str, Any]:
         return {
             "method": "getFitCalendar",
             "params": {
@@ -83,7 +86,7 @@ class ApiSlotProvider(SlotProvider):
                 "calendarType": "rent",
                 "service_id": [self._service_id],
                 "room_id": room_id,
-                "week_current": 0,
+                "week_current": week_current,
             },
             "api_key": self._api_key,
         }
@@ -137,4 +140,3 @@ class ApiSlotProvider(SlotProvider):
         if not match:
             return None
         return match.group(1).replace("\\/", "/")
-

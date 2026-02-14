@@ -9,7 +9,7 @@ from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 
 from app.diff import compute_new_slots, has_new_slots
-from app.formatting import format_update_message, snapshot_by_enabled_days
+from app.formatting import format_update_message, snapshot_by_enabled_days, snapshot_by_specific_dates
 from app.keyboards import build_main_keyboard
 from app.providers import ApiSlotProvider, HtmlSlotProvider, PlaywrightSlotProvider, SlotProviderError
 from app.providers.base import Snapshot
@@ -52,6 +52,7 @@ class SlotScheduler:
                 service_id=SERVICE_ID,
                 room_id_to_court=ROOM_ID_TO_COURT,
                 default_endpoint=self._settings.api_endpoint,
+                lookahead_weeks=self._settings.lookahead_weeks,
             )
             html_provider = HtmlSlotProvider(
                 session=session,
@@ -131,11 +132,18 @@ class SlotScheduler:
 
         tasks: list[asyncio.Task[None]] = []
         for user in users:
-            filtered_current, filtered_new = snapshot_by_enabled_days(
-                current=current_snapshot,
-                new_slots=new_slots,
-                days_mask=user.days_mask,
-            )
+            if user.notify_dates:
+                filtered_current, filtered_new = snapshot_by_specific_dates(
+                    current=current_snapshot,
+                    new_slots=new_slots,
+                    dates=set(user.notify_dates),
+                )
+            else:
+                filtered_current, filtered_new = snapshot_by_enabled_days(
+                    current=current_snapshot,
+                    new_slots=new_slots,
+                    days_mask=user.days_mask,
+                )
             message_text = format_update_message(filtered_current, filtered_new)
             if not message_text:
                 continue

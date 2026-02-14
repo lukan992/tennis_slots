@@ -38,6 +38,23 @@ def snapshot_by_enabled_days(
     return filtered_current, filtered_new
 
 
+def snapshot_by_specific_dates(
+    current: Snapshot,
+    new_slots: Snapshot,
+    dates: set[str],
+) -> tuple[Snapshot, Snapshot]:
+    filtered_current: Snapshot = {}
+    filtered_new: Snapshot = {}
+    for date, new_courts in new_slots.items():
+        if date not in dates:
+            continue
+        if date not in current:
+            continue
+        filtered_current[date] = current[date]
+        filtered_new[date] = new_courts
+    return filtered_current, filtered_new
+
+
 def format_update_message(current: Snapshot, new_slots: Snapshot) -> str:
     if not new_slots:
         return ""

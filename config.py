@@ -41,6 +41,7 @@ class Settings:
     block_id: str
     db_path: Path
     use_playwright_fallback: bool
+    lookahead_weeks: int
     request_timeout_seconds: int = 45
     notify_parallelism: int = 20
     api_endpoint: str = DEFAULT_API_ENDPOINT
@@ -56,6 +57,9 @@ class Settings:
         interval = int(os.getenv("CHECK_INTERVAL_MINUTES", "15"))
         if interval <= 0:
             raise ValueError("CHECK_INTERVAL_MINUTES must be a positive integer")
+        lookahead_weeks = int(os.getenv("LOOKAHEAD_WEEKS", "12"))
+        if lookahead_weeks <= 0:
+            raise ValueError("LOOKAHEAD_WEEKS must be a positive integer")
 
         return cls(
             bot_token=token,
@@ -64,5 +68,5 @@ class Settings:
             block_id=os.getenv("BLOCK_ID", "rec507961456").strip(),
             db_path=Path(os.getenv("DB_PATH", "./data/db.sqlite3")).expanduser(),
             use_playwright_fallback=_env_bool("USE_PLAYWRIGHT_FALLBACK", True),
+            lookahead_weeks=lookahead_weeks,
         )
-

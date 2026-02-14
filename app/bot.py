@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from aiogram import F, Router
 from aiogram.filters import Command
@@ -9,7 +10,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from app.formatting import days_mask_to_labels, format_snapshot_overview
 from app.keyboards import build_main_keyboard
-from app.storage import Storage
+from app.storage import Storage, UserRecord
 from config import ALL_DAYS_MASK, SNAPSHOT_KEY, WEEKDAY_LABELS
 
 
@@ -38,6 +39,37 @@ def _render_days_editor_text(days_mask: int) -> str:
         f"Сейчас: {selected}\n\n"
         "Нажмите Save, чтобы сохранить."
     )
+
+
+def _format_dates_filter(user: UserRecord) -> str:
+    if user.notify_dates:
+        return ", ".join(sorted(user.notify_dates))
+    return "не задан (используются дни недели)"
+
+
+def _parse_dates_input(raw: str) -> tuple[list[str] | None, str | None]:
+    raw = raw.strip()
+    if not raw:
+        return None, "Укажите даты: /dates 2026-02-20,2026-02-22"
+
+    lowered = raw.lower()
+    if lowered in {"clear", "off", "none", "reset", "сброс", "очистить"}:
+        return [], None
+
+    items: list[str] = []
+    for chunk in raw.replace(" ", "").split(","):
+        if not chunk:
+            continue
+        try:
+            normalized = datetime.strptime(chunk, "%Y-%m-%d").strftime("%Y-%m-%d")
+        except ValueError:
+            return None, f"Неверная дата: {chunk}. Формат: YYYY-MM-DD"
+        items.append(normalized)
+
+    unique = sorted(set(items))
+    if not unique:
+        return None, "Укажите хотя бы одну дату."
+    return unique, None
 
 
 def _build_days_keyboard(days_mask: int) -> InlineKeyboardMarkup:
@@ -102,10 +134,12 @@ def create_router(storage: Storage) -> Router:
         await storage.upsert_user(message.from_user.id, message.chat.id, is_active=True)
         user = await storage.get_user(message.from_user.id)
         labels = ", ".join(days_mask_to_labels(user.days_mask if user else ALL_DAYS_MASK))
+        dates_filter = _format_dates_filter(user) if user else "не задан (используются дни недели)"
         await message.answer(
             "Подписка включена ✅\n"
             f"Дни уведомлений: {labels}\n"
-            "Кнопки внизу: статус, дни, слоты и управление подпиской.",
+            f"Фильтр по датам: {dates_filter}\n"
+            "Кнопки внизу: статус, дни, даты, слоты и управление подпиской.",
             reply_markup=build_main_keyboard(),
         )
 
@@ -134,6 +168,7 @@ def create_router(storage: Storage) -> Router:
             return
 
         selected_days = ", ".join(days_mask_to_labels(user.days_mask)) or "Нет"
+        selected_dates = _format_dates_filter(user)
         last_check = await storage.get_snapshot_updated_at(SNAPSHOT_KEY)
         status_text = "active" if user.is_active else "inactive"
         await message.answer(
@@ -141,6 +176,7 @@ def create_router(storage: Storage) -> Router:
                 [
                     f"Подписка: {status_text}",
                     f"Дни: {selected_days}",
+                    f"Даты: {selected_dates}",
                     f"Последняя проверка: {last_check or '—'}",
                     f"Последнее уведомление: {user.last_notified_at or '—'}",
                 ]
@@ -168,6 +204,50 @@ def create_router(storage: Storage) -> Router:
             reply_markup=_build_days_keyboard(user.days_mask),
         )
 
+    async def _handle_dates(message: Message) -> None:
+        if message.from_user is None:
+            return
+        user = await storage.get_user(message.from_user.id)
+        if user is None:
+            await storage.upsert_user(message.from_user.id, message.chat.id, is_active=False)
+            user = await storage.get_user(message.from_user.id)
+        if user is None:
+            await message.answer("Не удалось загрузить настройки пользователя.")
+            return
+
+        raw = (message.text or "").strip()
+        payload = raw.partition(" ")[2].strip() if raw.startswith("/dates") else ""
+        if not payload:
+            await message.answer(
+                "\n".join(
+                    [
+                        f"Текущий фильтр по датам: {_format_dates_filter(user)}",
+                        "Задать даты: /dates 2026-02-20,2026-02-22",
+                        "Очистить даты: /dates clear",
+                        "Если даты заданы, уведомления идут только по ним.",
+                    ]
+                ),
+                reply_markup=build_main_keyboard(),
+            )
+            return
+
+        parsed, error = _parse_dates_input(payload)
+        if error:
+            await message.answer(error, reply_markup=build_main_keyboard())
+            return
+
+        await storage.set_notify_dates(user.user_id, parsed or None)
+        if parsed:
+            await message.answer(
+                f"Сохранено ✅\nДаты уведомлений: {', '.join(parsed)}",
+                reply_markup=build_main_keyboard(),
+            )
+        else:
+            await message.answer(
+                "Фильтр по датам очищен ✅\nТеперь используются дни недели.",
+                reply_markup=build_main_keyboard(),
+            )
+
     @router.message(Command("start"))
     async def cmd_start(message: Message) -> None:
         await _handle_start(message)
@@ -188,6 +268,10 @@ def create_router(storage: Storage) -> Router:
     async def cmd_days(message: Message) -> None:
         await _handle_days(message)
 
+    @router.message(Command("dates"))
+    async def cmd_dates(message: Message) -> None:
+        await _handle_dates(message)
+
     @router.message(F.text == "▶️ Старт")
     async def btn_start(message: Message) -> None:
         await _handle_start(message)
@@ -207,6 +291,10 @@ def create_router(storage: Storage) -> Router:
     @router.message(F.text == "🗓️ Дни")
     async def btn_days(message: Message) -> None:
         await _handle_days(message)
+
+    @router.message(F.text == "📆 Даты")
+    async def btn_dates(message: Message) -> None:
+        await _handle_dates(message)
 
     @router.callback_query(F.data.startswith("days:"))
     async def callback_days(callback: CallbackQuery) -> None:
